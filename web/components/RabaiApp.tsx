@@ -107,6 +107,7 @@ import {
 } from "@/lib/learner-profile";
 import { placeBooks, type CatalogBook } from "@/lib/library/catalog";
 import { useLinkedScroll } from "./use-linked-scroll";
+import { useKeyboardViewport } from "./use-keyboard-viewport";
 import { registerServiceWorker } from "@/lib/offline";
 import { parseAmud, pieceWords, withoutPoints, type DafData } from "@/lib/library/daf";
 import {
@@ -1365,6 +1366,15 @@ function MicIcon() {
   );
 }
 
+/** Ask: an arrow up, as in other chat apps. */
+function SendIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" />
+    </svg>
+  );
+}
+
 /** Talk: a voice, as a few bars of sound. */
 function TalkIcon() {
   return (
@@ -1768,6 +1778,7 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
   const readerBilingual = !!reader?.lines.some((l) => l.he.trim() && l.en.trim());
   const splitOn = split && readerBilingual && !readerLoading && !readerError;
   useLinkedScroll(paneHeRef, paneEnRef, splitOn && readerOpen, reader);
+  useKeyboardViewport();
   const [glossary, setGlossary] = useState<PhraseInfo[]>([]);
   const [articleShelves, setArticleShelves] = useState<ArticleShelf[]>([]);
   // Saved chats and recent reading, on this device only.
@@ -2157,7 +2168,7 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
     messagesRef.current = messages;
   }, [messages]);
   /** Where to bring the conversation after it changes: a question just asked, or a chat just opened. */
-  const scrollTarget = useRef<number | "top" | null>("top");
+  const scrollTarget = useRef<number | "top" | "end" | null>("top");
 
   const updateChat = (id: string, change: Partial<Pick<SavedChat, "title" | "category">>) =>
     saveChats(chatsRef.current.map((c) => (c.id === id ? { ...c, ...change, changedAt: Date.now() } : c)));
@@ -2181,6 +2192,7 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
     // A chat opens at its last question, so the person sees it and the start of its answer.
     const lastQuestion = [...list].reverse().find((m) => m.role === "user");
     scrollTarget.current = lastQuestion ? lastQuestion.id : "top";
+    setTypingAtEnd(false);
     if (id)
       setFreshChats((prev) => {
         if (!prev.has(id)) return prev;
@@ -2517,13 +2529,20 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
    * moves under them while it is written.
    */
   const [tailRoom, setTailRoom] = useState(0);
+  /**
+   * The person is typing at the end of the chat: no room is kept below the last answer, so its last
+   * words sit right above the question box, as in a messaging app. Asking brings the room back.
+   */
+  const [typingAtEnd, setTypingAtEnd] = useState(false);
+  /** Counts changes in the chat's height (the keyboard, a growing question box), to measure again. */
+  const [, setViewTick] = useState(0);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const tail = tailRef.current;
     if (!el || !tail || mode !== "chat") return;
     const questions = el.querySelectorAll<HTMLElement>("[data-msg-user]");
     const last = questions[questions.length - 1];
-    if (!last) {
+    if (!last || (typingAtEnd && !pending)) {
       if (tailRoom) setTailRoom(0);
       return;
     }
@@ -2545,6 +2564,11 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
       el.scrollTo({ top: 0 });
       return;
     }
+    if (want === "end") {
+      scrollTarget.current = null;
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
     const node = el.querySelector<HTMLElement>(`[data-msg="${want}"]`);
     if (!node) return;
     scrollTarget.current = null;
@@ -2552,7 +2576,35 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
     const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     // After the room below is made (the effect above), so the question can reach the top.
     requestAnimationFrame(() => el.scrollTo({ top: Math.max(0, top), behavior: still ? "auto" : "smooth" }));
-  }, [messages, mode, chatsOpen, tailRoom]);
+  }, [messages, mode, chatsOpen, tailRoom, typingAtEnd]);
+
+  // When the chat gets shorter or taller from below (the keyboard opening or closing, the question
+  // box growing) while the person is at its end, it stays at its end, so the last words stay right
+  // above the box. Anywhere else nothing moves (a smooth scroll on its way is never interrupted).
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || mode !== "chat" || typeof ResizeObserver === "undefined") return;
+    let lastH = el.clientHeight;
+    let gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+    const onScroll = () => {
+      gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+    };
+    const ro = new ResizeObserver(() => {
+      const h = el.clientHeight;
+      if (h === lastH) return;
+      const was = lastH;
+      lastH = h;
+      if (was > 0 && h > 0 && gap < 24 && !el.querySelector(".msg-ai.live")) el.scrollTop = el.scrollHeight;
+      gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+      setViewTick((t) => t + 1);
+    });
+    el.addEventListener("scroll", onScroll, { passive: true });
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      ro.disconnect();
+    };
+  }, [mode]);
 
   // ---- reading aloud ----
   const speakingRef = useRef<string | null>(null);
@@ -3034,6 +3086,7 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
       setChatId(chat);
       setMessages([...base, asked, placeholder]);
       scrollTarget.current = asked.id;
+      setTypingAtEnd(false);
       setChatsOpen(false);
       setInput("");
       if (opts.pictures) setAttached([]);
@@ -6564,18 +6617,6 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
               >
                 <PictureIcon />
               </button>
-              {dictation.supported && (
-                <button
-                  type="button"
-                  className={`mic${listening ? " on" : ""}`}
-                  aria-pressed={listening}
-                  aria-label={listening ? "Stop listening" : "Speak your question"}
-                  title={listening ? "Stop listening" : "Speak your question"}
-                  onClick={toggleMic}
-                >
-                  <MicIcon />
-                </button>
-              )}
               <label htmlFor="ask-input" className="sr-only">
                 Ask RabbAI
               </label>
@@ -6583,7 +6624,19 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
                 id="ask-input"
                 ref={textareaRef}
                 rows={1}
-                onFocus={() => warmUp(chavrusaRef.current ? "talk" : "ask")}
+                onFocus={() => {
+                  warmUp(chavrusaRef.current ? "talk" : "ask");
+                  // Typing at the end of the chat: its last words come down to sit right above the box.
+                  if (!pending && messages.length > 0) {
+                    if (typingAtEnd) {
+                      const el = scrollRef.current;
+                      if (el) el.scrollTop = el.scrollHeight;
+                    } else {
+                      scrollTarget.current = "end";
+                      setTypingAtEnd(true);
+                    }
+                  }
+                }}
                 value={input}
                 onChange={(e) => onComposerChange(e.target.value)}
                 onKeyDown={onComposerKey}
@@ -6603,11 +6656,12 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
                       : chavrusa
                         ? "Answer, or ask your chavrusa…"
                         : messages.length
-                          ? "Ask a follow-up, or something new…"
+                          ? "Ask a follow-up…"
                           : "Ask anything…"
                 }
                 maxLength={2000}
                 autoComplete="off"
+                enterKeyHint="send"
               />
               {input.length > 40 && !pending && (
                 <button
@@ -6624,6 +6678,18 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
                   ×
                 </button>
               )}
+              {dictation.supported && (
+                <button
+                  type="button"
+                  className={`mic${listening ? " on" : ""}`}
+                  aria-pressed={listening}
+                  aria-label={listening ? "Stop listening" : "Speak your question"}
+                  title={listening ? "Stop listening" : "Speak your question"}
+                  onClick={toggleMic}
+                >
+                  <MicIcon />
+                </button>
+              )}
               {/* Two different buttons (keys), so the click that stops an answer can never also send the
                   question again: a reused button would become "submit" while the click is handled. */}
               {pending ? (
@@ -6632,12 +6698,13 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
                   type="button"
                   className="send stop"
                   aria-label="Stop the answer"
+                  title="Stop the answer"
                   onClick={(e) => {
                     e.preventDefault();
                     stopAnswer();
                   }}
                 >
-                  <span className="stop-sq" aria-hidden="true" /> Stop
+                  <span className="stop-sq" aria-hidden="true" />
                 </button>
               ) : talkOk && !input.trim() && !attached.length && !preparing ? (
                 <button
@@ -6657,9 +6724,10 @@ export default function RabaiApp({ libraryMode, connected }: { libraryMode: Libr
                   className="send"
                   type="submit"
                   disabled={!online || preparing > 0 || fitting || (!input.trim() && !attached.length)}
-                  title={online ? undefined : "No connection right now"}
+                  aria-label="Ask"
+                  title={online ? "Ask" : "No connection right now"}
                 >
-                  Ask
+                  <SendIcon />
                 </button>
               )}
             </form>

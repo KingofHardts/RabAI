@@ -14,6 +14,8 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  // On Android the keyboard makes the page shorter, so the question box stays right above it.
+  interactiveWidget: "resizes-content",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#F6F2E9" },
     { media: "(prefers-color-scheme: dark)", color: "#16140F" },
