@@ -156,6 +156,13 @@ A Torah learning assistant that answers from inside the Orthodox mesorah. Read
   saved chats also in their account when they are signed in.
   A restored answer is the checked answer exactly as it was shown; never rebuild or add
   citations when restoring one.
+- The page never scrolls: the app fills the visible part of the screen
+  (`web/components/use-keyboard-viewport.ts`, `html.app-locked`, `--app-h`, `--app-top`), so the
+  question box sits right above a phone's keyboard. Size anything full-screen with
+  `var(--app-h, 100dvh)` and `top: var(--app-top, 0px)`, never a bare `100dvh`, and give a menu
+  that can be taller than the screen its own `max-height` and scrolling. Typing at the end of a
+  chat brings its last words down above the box (`typingAtEnd`); an answer being written is never
+  moved (`docs/chat-ui-2026-12.md`).
 - Voice (`web/components/voice.ts`) uses only the browser's own speech recognition.
   Outside Talk, what the microphone hears goes into the text box and is never sent without the
   person pressing Ask. Sending or typing cancels listening, so late words can't land in an emptied
